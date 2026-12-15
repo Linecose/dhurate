@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="sq">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pema e Festave 3D prej Karakteresh</title>
+<meta name="claude:search" content="Pemë festash 3D e vizatuar vetëm me karaktere ASCII me ngjyra: mijëra grimca fluturojnë në spirale 3D rreth boshtit vertikal dhe ngjiten lart për të formuar pemën, që pastaj rrotullohet ngadalë me girlanda, drita që vezullojnë, topa, ylli, dhurata, yje, aurora, dëborë dhe yje që bien. Ngjan me një screensaver terminali.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/*FONTS*/
+:root{--bg:#02040c;--ink:#e6eeff;--muted:#8d9bbd;--gold:#ffd27a;--line:rgba(160,200,255,.28);--panel:rgba(6,10,24,.74);--mono:"JBM",ui-monospace,Menlo,Consolas,"DejaVu Sans Mono",monospace;color-scheme:dark}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--ink)}
+body{margin:0;font-family:var(--mono);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+#stage{position:fixed;left:0;top:0;width:100%;height:100%;overflow:hidden;background:var(--bg)}
+#tree{position:absolute;left:0;top:0;width:100%;height:100%;display:block;touch-action:manipulation;cursor:pointer}
+#ui{position:absolute;right:max(12px,env(safe-area-inset-right,0px));top:max(10px,env(safe-area-inset-top,0px));display:flex;gap:6px;transition:opacity .6s}
+#ui.idle{opacity:0;pointer-events:none}
+#ui:focus-within{opacity:1;pointer-events:auto}
+button{font:400 12px/1 var(--mono);color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:2px;padding:9px 11px;min-width:40px;cursor:pointer}
+button:hover{border-color:var(--gold);color:var(--gold)}
+button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+#hint{position:absolute;left:max(14px,env(safe-area-inset-left,0px));top:max(14px,env(safe-area-inset-top,0px));font-size:11px;letter-spacing:.08em;color:var(--muted);pointer-events:none;opacity:0;transition:opacity 1s}
+#hint.on{opacity:.85}
+#nogl{position:fixed;left:24px;right:24px;top:40%;text-align:center;line-height:1.6}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="tree" role="img" aria-label="Një pemë festash 3D e vizatuar vetëm me karaktere me ngjyra, me dhurata poshtë, yje në qiell dhe dëborë që bie"></canvas>
+  <div id="hint"></div>
+  <div id="ui" class="idle">
+    <button id="bSmall" type="button" aria-label="Karaktere më të vogla">a−</button>
+    <button id="bBig" type="button" aria-label="Karaktere më të mëdha">A+</button>
+    <button id="bPause" type="button">pauzë</button>
+    <button id="bReplay" type="button">rinis</button>
+    <button id="bFull" type="button">ekran i plotë</button>
+  </div>
+</div>
+<p id="nogl" hidden>Ky shfletues nuk e hap dot WebGL, prandaj pema nuk mund të vizatohet. Provo Chrome ose Safari.</p>
+
+<script>
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+const stage = $('stage'), canvas = $('tree');
+const gl = canvas.getContext('webgl', {alpha:false, antialias:false, depth:false, stencil:false});
+if (!gl) { $('nogl').hidden = false; return; }
+const rnd = Math.random, TAU = Math.PI*2, PI = Math.PI;
+const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
+const ease = x => { x = clamp(x, 0, 1); return x*x*(3 - 2*x); };
+const mix = (a, b, t) => a + (b - a)*t;
+const sq = x => x*x;
+
+/* ───────── glyphs: every printable ASCII character, plus a few extras ───────── */
+const CHARS = (() => { let s = ''; for (let c = 32; c < 127; c++) s += String.fromCharCode(c); return s + '·Ëë•'; })();
+const GI = {}; [...CHARS].forEach((c, i) => GI[c] = i);
+const R = s => [...s].map(c => GI[c]);
+const RT = R('.:+x%v#&8@W'), RB = R('.:-=+*%#&@'), BR = R(' .:-=+oO0Q@8&#%B'), FLY = R('*+.·'), GAR = R('*o+');
+
+/* ───────── print pass: nothing but glyphs reaches the screen; neighbouring cells bleed a little light ───────── */
+const VS = 'attribute vec2 a;void main(){gl_Position=vec4(a,0.0,1.0);}';
+const FS = `
+precision highp float;
+uniform sampler2D uCells, uAtlas;
+uniform vec2 uGrid, uCell, uOffset;
+void main(){
+  vec2 pc = gl_FragCoord.xy - uOffset;
+  vec2 cell = floor(pc/uCell);
+  vec2 f = (pc - cell*uCell)/uCell;
+  vec2 t = (cell + 0.5)/uGrid, e = 1.0/uGrid;
+  vec4 s = texture2D(uCells, t);
+  vec3 nb = (texture2D(uCells, t + vec2(e.x, 0.0)).rgb + texture2D(uCells, t - vec2(e.x, 0.0)).rgb + texture2D(uCells, t + vec2(0.0, e.y)).rgb + texture2D(uCells, t - vec2(0.0, e.y)).rgb)*0.25;
+  float gi = floor(s.a*255.0 + 0.5);
+  vec2 g = vec2(mod(gi, 16.0), floor((gi + 0.5)/16.0));
+  float a = texture2D(uAtlas, (g + vec2(f.x, 1.0 - f.y))/vec2(16.0, 8.0)).r;
+  float yy = gl_FragCoord.y/(uGrid.y*uCell.y);
+  vec3 bg = mix(vec3(0.018,0.030,0.070), vec3(0.003,0.006,0.018), smoothstep(0.05, 0.95, yy));
+  gl_FragColor = vec4(bg + s.rgb*0.07 + nb*0.10 + s.rgb*a*1.12, 1.0);
+}`;
+let prog, U, cellTex, atlasTex;
+function compile(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+function tex(filter){
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach(([k, v]) => gl.texParameteri(gl.TEXTURE_2D, k, v));
+  return t;
+}
+function initGL(){
+  prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+  gl.bindAttribLocation(prog, 0, 'a'); gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  U = {}; ['uCells', 'uAtlas', 'uGrid', 'uCell', 'uOffset'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  const q = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, q);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  cellTex = tex(gl.NEAREST); atlasTex = tex(gl.LINEAR);
+}
+
+/* ───────── layout ───────── */
+const touch = matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent);
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let dpr, cw, ch, cols, rows, offx, offy, S, ox, Y0, jH, cells, zb;
+let density = 1, needsLayout = false, T = calm ? 11 : 0, paused = false, flash = -99;
+try { const d = parseFloat(localStorage.getItem('pema3d-density')); if (d >= 0.7 && d <= 2.1) density = d; } catch (e) {}
+
+function buildAtlas(){
+  const c = document.createElement('canvas'); c.width = cw*16; c.height = ch*8;
+  const x = c.getContext('2d');
+  x.fillStyle = '#000'; x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = x.strokeStyle = '#fff'; x.textAlign = 'center'; x.lineJoin = 'round';
+  const fs = Math.min(ch*0.99, cw/0.575);
+  x.font = '700 ' + fs + 'px "JBM", ui-monospace, Menlo, Consolas, monospace';
+  x.lineWidth = cw*0.088;
+  [...CHARS].forEach((g, i) => {
+    const gx = (i%16)*cw, gy = Math.floor(i/16)*ch;
+    x.save(); x.beginPath(); x.rect(gx, gy, cw, ch); x.clip();
+    x.fillText(g, gx + cw/2, gy + ch/2 + fs*0.36); x.strokeText(g, gx + cw/2, gy + ch/2 + fs*0.36);
+    x.restore();
+  });
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+}
+function layout(){
+  const W = window.innerWidth || 800, H = window.innerHeight || 450;
+  stage.style.width = W + 'px'; stage.style.height = H + 'px';
+  dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const pw = Math.max(2, Math.round(W*dpr)), ph = Math.max(2, Math.round(H*dpr));
+  canvas.width = pw; canvas.height = ph;
+  const cell = Math.min(8, Math.max(3.6, W/190))*density;
+  cw = Math.max(5, Math.round(cell*dpr)); ch = Math.round(cw*1.66);
+  cols = Math.ceil(pw/cw) + 1; rows = Math.ceil(ph/ch) + 1;
+  offx = -Math.floor((cols*cw - pw)/2); offy = -Math.floor((rows*ch - ph)/2);
+  S = Math.min(ph*0.285, pw*0.235); ox = pw/2; Y0 = ph*0.23 + S; jH = Math.floor(rows*0.40);
+  cells = new Uint8ClampedArray(cols*rows*4); zb = new Float32Array(cols*rows);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, cellTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  buildAtlas();
+}
+
+/* ───────── 3D camera ───────── */
+const DCAM = 8, TILT = 0.17, cA = Math.cos(TILT), sA = Math.sin(TILT);
+let cg = 1, sg = 0, Si = 0, Sj = 0, Sz = 0, Ss = 1;
+function proj(lx, ly, lz){                       /* tree space -> cell coordinates, turntable rotation included */
+  const x = lx*cg + lz*sg, z = -lx*sg + lz*cg;
+  const y2 = ly*cA - z*sA, z2 = ly*sA + z*cA, s = DCAM/(DCAM - z2);
+  Si = (ox + x*s*S - offx)/cw; Sj = (Y0 + y2*s*S - offy)/ch; Sz = z2; Ss = s;
+}
+function splat(fi, fj, g, r, gr, b, z){
+  const i = Math.floor(fi), j = Math.floor(fj);
+  if (i < 0 || j < 0 || i >= cols || j >= rows) return;
+  const k = j*cols + i; if (z <= zb[k]) return;
+  zb[k] = z; const o = k << 2; cells[o] = r; cells[o+1] = gr; cells[o+2] = b; cells[o+3] = g;
+}
+function cset(i, j, g, r, gr, b){ const o = (j*cols + i) << 2; cells[o] = r; cells[o+1] = gr; cells[o+2] = b; cells[o+3] = g; }
+const H = (x, y) => { let h = Math.imul(x|0, 374761393) + Math.imul(y|0, 668265263) | 0; h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0)/4294967296; };
+const wv = y => { const fa = T - flash; return fa > 0 && fa < 2.4 ? Math.exp(-sq((y + 1 - fa*2.6)/0.2)) : 0; };
+
+/* ───────── the tree, the gifts and the garlands as thousands of 3D particles ───────── */
+const Q = touch ? 0.65 : 1;
+const D = new Float32Array(30000*16); let n = 0;
+function add(lx, ly, lz, nx, ny, nz, c, kind, del, dur){
+  const o = (n++) << 4;
+  D[o] = lx; D[o+1] = ly; D[o+2] = lz; D[o+3] = nx; D[o+4] = ny; D[o+5] = nz;
+  D[o+6] = c[0]; D[o+7] = c[1]; D[o+8] = c[2]; D[o+9] = rnd(); D[o+10] = del; D[o+11] = dur;
+  D[o+12] = Math.hypot(lx, lz) + 0.9 + rnd()*1.5; D[o+13] = 1.1 + rnd()*1.4; D[o+14] = kind; D[o+15] = -1.05 + rnd()*0.12;
+}
+const env = y => clamp((1.2 - y)*0.56, 0.04, 1.12);
+const BANDS = [[1.16, 0.74], [0.74, 0.36], [0.36, -0.04], [-0.04, -0.44], [-0.44, -0.80]];
+const bandS = y => { for (const [t, b] of BANDS) if (y <= t + 1e-6 && y >= b) return (t - y)/(t - b); return 0; };
+const surf = y => env(y)*(0.9 + 0.2*Math.pow(bandS(y), 1.5));
+const tdel = y => (y + 1.05)/2.25*4.8;
+const GR = [[.08,.45,.20], [.12,.58,.25], [.05,.38,.22], [.18,.65,.30], [.10,.50,.40]];
+const LIGHTS = [], BAUBLES = [];
+const BC = [[.95,.12,.16], [1,.78,.25], [.20,.45,1], [.90,.25,.80], [.15,.90,.85]];
+(function build(){
+  BANDS.forEach(([yt, yb], bi) => {
+    const h = yt - yb, cnt = Math.round(5500*Q*env(yb)*(h + 0.35));
+    for (let i = 0; i < cnt; i++) {
+      let y; do { y = yb + rnd()*h; } while (rnd() > env(y)/env(yb));
+      const th = rnd()*TAU, s = (yt - y)/h, f = 1 - 0.45*rnd()*rnd();
+      const r = surf(y)*f*(1 + 0.05*Math.sin(9*th + bi*2));
+      y -= 0.05*s*s*s*(0.5 + 0.5*Math.sin(7*th));
+      const up = 0.45 + 0.5*s, nl = Math.hypot(1, up), c = rnd() < 0.07 ? [.82,.93,1] : GR[rnd()*5 | 0];
+      add(r*Math.cos(th), y, r*Math.sin(th), Math.cos(th)/nl, up/nl, Math.sin(th)/nl, c, 0, tdel(y) + rnd()*0.7, 2.3 + rnd()*1.1);
+    }
+  });
+  for (let i = 0; i < 260*Q; i++) { const th = rnd()*TAU, y = -1 + rnd()*0.3; add(0.1*Math.cos(th), y, 0.1*Math.sin(th), Math.cos(th), 0, Math.sin(th), [.42,.25,.11], 0, rnd()*0.6, 2 + rnd()); }
+  for (let g = 0; g < 2; g++) {
+    const cnt = Math.round((g ? 560 : 900)*Q);
+    for (let i = 0; i < cnt; i++) {
+      const s = i/cnt, y = -0.74 + s*1.72, th = s*3.4*TAU + g*PI, r = surf(y) + 0.04;
+      add(r*Math.cos(th), y, r*Math.sin(th), Math.cos(th), 0.3, Math.sin(th), g ? [1,.45,.70] : [1,.80,.30], 1, tdel(y) + 1.0 + rnd()*0.5, 2.2);
+    }
+  }
+  for (let i = 0; i < 120; i++) { const y = -0.7 + rnd()*1.65, a = rnd()*TAU; LIGHTS.push({a, y, r:surf(y) + 0.05, ph:rnd()*TAU, c:BC[rnd()*5 | 0], d:tdel(y) + 1.5 + rnd()*0.5}); }
+  let tries = 0;
+  while (BAUBLES.length < 34 && tries++ < 3000) {
+    const y = -0.68 + rnd()*1.55, a = rnd()*TAU, x = Math.cos(a)*env(y), z = Math.sin(a)*env(y);
+    if (BAUBLES.some(b => Math.hypot(b.x - x, b.z - z, (b.y - y)*0.9) < 0.2)) continue;
+    BAUBLES.push({a, y, x, z, r:surf(y) + 0.03, rad:0.055 + rnd()*0.03, ph:rnd()*TAU, c:BC[rnd()*5 | 0], d:tdel(y) + 1.4 + rnd()*0.4});
+  }
+  /* gifts around the foot of the tree */
+  const GC = [[.86,.10,.16], [.15,.35,.95], [.10,.70,.35], [.62,.25,.85], [.10,.75,.80], [.98,.55,.12], [.98,.40,.65]];
+  for (let i = 0; i < 9; i++) {
+    const ang = i/9*TAU + rnd()*0.3, dist = 1.25 + rnd()*0.28, cx = Math.cos(ang)*dist, cz = Math.sin(ang)*dist;
+    const a = 0.13 + rnd()*0.10, c = 0.13 + rnd()*0.09, h = 0.20 + rnd()*0.20, yaw = rnd()*TAU, d0 = 5.4 + rnd()*1.8;
+    const col = GC[i%7], rib = i%2 ? [1,.82,.30] : [.92,.95,1], cy = Math.cos(yaw), sy = Math.sin(yaw), ar = 4*a*c + 4*c*h + 4*a*h, cnt = Math.round(1000*Q*ar);
+    for (let k = 0; k < cnt; k++) {
+      const f = rnd()*ar; let bx, by, bz, nx = 0, ny = 0, nz = 0, isR;
+      if (f < 4*a*c) { bx = (rnd()*2 - 1)*a; bz = (rnd()*2 - 1)*c; by = h; ny = 1; isR = Math.abs(bx) < 0.035 || Math.abs(bz) < 0.035; }
+      else if (f < 4*a*c + 4*c*h) { const sg2 = rnd() < 0.5 ? -1 : 1; bx = sg2*a; nx = sg2; bz = (rnd()*2 - 1)*c; by = rnd()*h; isR = Math.abs(bz) < 0.035; }
+      else { const sg2 = rnd() < 0.5 ? -1 : 1; bz = sg2*c; nz = sg2; bx = (rnd()*2 - 1)*a; by = rnd()*h; isR = Math.abs(bx) < 0.035; }
+      add(cx + bx*cy - bz*sy, -1 + by, cz + bx*sy + bz*cy, nx*cy - nz*sy, ny, nx*sy + nz*cy, isR ? rib : col, 2, d0 + rnd()*0.6, 2 + rnd()*0.8);
+    }
+    for (let k = 0; k < 44*Q; k++) {
+      const t = rnd()*TAU, sd = k%2 ? 1 : -1, bx = sd*0.07 + 0.05*Math.cos(t), bz = (rnd() - 0.5)*0.05;
+      add(cx + bx*cy - bz*sy, -1 + h + 0.07 + 0.045*Math.sin(t), cz + bx*sy + bz*cy, 0, 1, 0, rib, 2, d0 + 0.8 + rnd()*0.5, 1.6);
+    }
+  }
+})();
+
+/* each particle flies a helix: wide ring on the snow, then in and up around the axis, landing on its place */
+let fx, fy, fz;
+function flight(o, u){
+  const lx = D[o], lz = D[o+2], rt = Math.hypot(lx, lz), ph = Math.atan2(lz, lx);
+  const e = ease(u), r = rt + (D[o+12] - rt)*Math.pow(1 - e, 1.5), a = ph - (1 - e)*D[o+13]*TAU;
+  fx = r*Math.cos(a); fz = r*Math.sin(a); fy = D[o+15] + (D[o+1] - D[o+15])*(1 - Math.pow(1 - u, 2.4));
+}
+const LX = -0.45/1.0, LY = 0.55, LZ = 0.70, LN = Math.hypot(LX, LY, LZ);
+function drawParticles(){
+  const fr = (T*14) | 0;
+  for (let p = 0; p < n; p++) {
+    const o = p << 4, u = (T - D[o+10])/D[o+11]; if (u <= 0) continue;
+    const kind = D[o+14], q = D[o+9];
+    if (u < 1) {
+      flight(o, u); proj(fx, fy, fz);
+      const w = u*u*u, k0 = Math.min(1, u*8)*1.05;
+      const g = u > 0.92 ? RT[(q*RT.length) | 0] : FLY[(p + fr) & 3];
+      splat(Si, Sj, g, mix(255, D[o+6]*230, w)*k0, mix(236, D[o+7]*230, w)*k0, mix(170, D[o+8]*230, w)*k0, Sz);
+      if (q < 0.35) for (let k = 1; k < 3; k++) { const u2 = u - 0.035*k; if (u2 <= 0) break; flight(o, u2); proj(fx, fy, fz); splat(Si, Sj, k === 1 ? FLY[2] : FLY[3], 255*0.55/k, 215*0.55/k, 150*0.55/k, Sz - 0.01*k); }
+      continue;
+    }
+    const lx = D[o], ly = D[o+1], lz = D[o+2]; proj(lx, ly, lz);
+    const nx = D[o+3]*cg + D[o+5]*sg, nzr = -D[o+3]*sg + D[o+5]*cg, ny2 = D[o+4]*cA - nzr*sA, nz2 = D[o+4]*sA + nzr*cA;
+    const d = (nx*LX + ny2*LY + nz2*LZ)/LN;
+    let b = 0.22 + 0.95*Math.max(0, d), g, m;
+    if (kind === 1) { b = 0.75 + 0.5*Math.sin(T*3 + q*40) + wv(ly)*1.3; g = GAR[(q*3) | 0]; m = clamp(0.45 + 0.7*b, 0, 1.4); }
+    else { g = (kind === 2 ? RB : RT)[clamp(Math.floor((b*0.8 + (q - 0.5)*0.3)*(kind === 2 ? RB : RT).length), 0, (kind === 2 ? RB : RT).length - 1)]; m = clamp(0.3 + 0.85*b, 0, 1.35); }
+    let r = D[o+6]*255*m, gg = D[o+7]*255*m, bb = D[o+8]*255*m;
+    const age = (u - 1)*D[o+11]; if (age < 0.35) { const f = (1 - age/0.35)*0.7; r += (255 - r)*f; gg += (255 - gg)*f; bb += (255 - bb)*f; }
+    splat(Si, Sj, g, r, gg, bb, Sz);
+  }
+}
+function drawLights(){
+  for (const l of LIGHTS) {
+    const u = (T - l.d)/0.5; if (u <= 0) continue;
+    proj(l.r*Math.cos(l.a), l.y, l.r*Math.sin(l.a));
+    const tw = 0.55 + 0.45*Math.sin(T*3 + l.ph) + wv(l.y)*1.3, c = l.c, k = clamp(tw, 0.15, 1.5), z = Sz + 0.05;
+    splat(Si, Sj, tw > 0.8 ? GI['@'] : GI['o'], c[0]*255*k + 60*ease(1 - u), c[1]*255*k, c[2]*255*k, z);
+    if (tw > 0.85) { const e = 150*k; splat(Si - 1, Sj, GI['-'], c[0]*e, c[1]*e, c[2]*e, z); splat(Si + 1, Sj, GI['-'], c[0]*e, c[1]*e, c[2]*e, z); splat(Si, Sj + 1, GI['|'], c[0]*e, c[1]*e, c[2]*e, z); splat(Si, Sj - 1, GI['|'], c[0]*e, c[1]*e, c[2]*e, z); }
+  }
+}
+function drawBaubles(){
+  for (const b of BAUBLES) {
+    const u = (T - b.d)/0.7; if (u <= 0) continue;
+    proj(b.r*Math.cos(b.a), b.y, b.r*Math.sin(b.a));
+    const sc = ease(u)*Ss*S*b.rad, rx = Math.max(1.3, sc/cw), ry = Math.max(0.9, sc/ch);
+    const tw = 0.85 + 0.25*Math.sin(T*2.2 + b.ph) + wv(b.y)*1.2, ci = Math.floor(Si), cj = Math.floor(Sj), c = b.c, pop = u < 1.5 ? 1 - u/1.5 : 0;
+    for (let dj = -Math.ceil(ry); dj <= Math.ceil(ry); dj++) for (let di = -Math.ceil(rx); di <= Math.ceil(rx); di++) {
+      const dx = di/rx, dy = dj/ry, rr = dx*dx + dy*dy; if (rr > 1) continue;
+      const nz = Math.sqrt(1 - rr), df = Math.max(0, -0.5*dx + 0.6*dy + 0.65*nz), sp = Math.pow(Math.max(0, -0.278*dx + 0.333*dy + 0.917*nz), 24);
+      const k = (0.28 + 0.95*df)*tw*255;
+      splat(ci + di, cj + dj, sp > 0.4 ? GI['*'] : BR[clamp(Math.floor((0.15 + df*0.85)*15), 1, 15)], c[0]*k + sp*255 + pop*120, c[1]*k + sp*255 + pop*120, c[2]*k + sp*255 + pop*120, Sz + 0.04);
+    }
+  }
+}
+/* the star on top: always faces the viewer, with rays */
+const STAR = ['     @     ', '    @@@    ', '@@@@@@@@@@@', '  @@@@@@@  ', '   @@ @@   '];
+function drawStar(){
+  const u = (T - 7.4)/0.9; if (u <= 0) return;
+  proj(0, 1.28, 0);
+  const ci = Math.round(Si), cj = Math.round(Sj), pl = 0.5 + 0.5*Math.sin(T*2.4), e = ease(u);
+  const put = (i, j, g, r, gr, b) => { if (i >= 0 && j >= 0 && i < cols && j < rows) cset(i, j, g, r, gr, b); };
+  for (let k = 3; k <= 3 + Math.round(e*(4 + 3*pl)); k++) { const a = 255*(1 - k/12); put(ci, cj + 2 + k, GI['|'], a, a*0.8, a*0.4); put(ci, cj - 2 - k, GI['|'], a*0.5, a*0.4, a*0.2); }
+  for (let k = 6; k <= 6 + Math.round(e*(5 + 4*pl)); k++) { const a = 255*(1 - (k - 5)/12); put(ci - k, cj, GI['-'], a, a*0.8, a*0.4); put(ci + k, cj, GI['-'], a, a*0.8, a*0.4); }
+  for (let k = 3; k <= 2 + Math.round(e*(2 + 2*pl)); k++) { const a = 200*(1 - k/7); put(ci - 5 - k, cj + k, GI['\\'], a, a*0.8, a*0.4); put(ci + 5 + k, cj + k, GI['/'], a, a*0.8, a*0.4); put(ci - 5 - k, cj - k, GI['/'], a, a*0.8, a*0.4); put(ci + 5 + k, cj - k, GI['\\'], a, a*0.8, a*0.4); }
+  STAR.forEach((row, ri) => [...row].forEach((c, xi) => { if (c === ' ') return; const d = Math.hypot(xi - 5, (ri - 1.5)*1.4)/5.5, w = clamp(1 - d*0.7, 0, 1)*(1 + 0.2*pl); put(ci + xi - 5, cj + 2 - ri, d < 0.35 ? GI['@'] : (d < 0.7 ? GI['#'] : GI['*']), 255*(0.8 + 0.2*w)*e, (170 + 85*w)*e, (40 + 170*w)*e); }));
+}
+
+/* ───────── sky, aurora, shooting star, snow field ───────── */
+let shoot = {t0:-1, next:3.5, x:0, y:0};
+function drawBackground(){
+  const built = ease((T - 5)/4.5), ci0 = (ox - offx)/cw, jg = (Y0 - S*0.85 - offy)/ch, sky = ease(T/2.5), jr = rows - jH;
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const r = H(i, j);
+    if (j < jH) {
+      const d = (jH - j)/jH, pr = 0.33 + 0.55*d; if (r >= pr) continue;
+      const tw = 0.72 + 0.28*Math.sin(T*1.3 + r*90), gx = (i - ci0)/(cols*0.2), gy = (j - jg)/(rows*0.1), gl2 = Math.exp(-gx*gx - gy*gy)*built, br = (0.2 + 0.34*d)*tw;
+      cset(i, j, (j & 1) ? (r < pr*0.55 ? GI['.'] : GI['·']) : (r < pr*0.7 ? GI['-'] : GI['~']), 150*br + 140*gl2, 190*br + 90*gl2, 255*br + 30*gl2);
+    } else if (j === jH) { if (r < 0.8) cset(i, j, GI['-'], 90, 120, 190); }
+    else {
+      if (r > 0.982) {
+        if ((r - 0.982)/0.018 > sky) continue;
+        const h2 = H(j + 91, i + 17), tw = 0.5 + 0.5*Math.sin(T*(0.7 + h2*2.2) + h2*60), big = r > 0.9965, mid = r > 0.99, br = (0.3 + 0.7*tw)*(big ? 1 : mid ? 0.8 : 0.6)*255;
+        cset(i, j, big ? GI['*'] : mid ? GI['+'] : GI['.'], h2 > 0.82 ? br : br*0.75, h2 > 0.82 ? br*0.9 : br*0.85, h2 > 0.82 ? br*0.65 : br);
+      } else {
+        const yf = clamp((j - jH)/jr, 0, 1), a = Math.pow(Math.max(0, Math.sin(i*0.045 + T*0.22 + 2.2*Math.sin(j*0.06 - T*0.13))), 3)*Math.sin(yf*PI)*0.9*sky;
+        if (H(i + 7, j + 3) < a*0.5) { const m = 0.5 + 0.5*Math.sin(i*0.02 + T*0.1), k = 0.18 + 0.3*a; cset(i, j, a > 0.5 ? GI[':'] : GI['.'], mix(50, 160, m)*k*2, mix(230, 90, m)*k*2, mix(170, 240, m)*k*2); }
+      }
+    }
+  }
+  if (T > shoot.next && shoot.t0 < 0) { shoot.t0 = T; shoot.x = cols*(0.35 + 0.6*rnd()); shoot.y = jH + jr*(0.5 + 0.45*rnd()); }
+  if (shoot.t0 >= 0) {
+    const a = T - shoot.t0; if (a > 1.3) { shoot.t0 = -1; shoot.next = T + 5 + rnd()*5; }
+    else for (let k = 0; k < 11; k++) { const hx = shoot.x - a*cols*0.42 + k*1.8, hy = shoot.y - a*rows*0.12 + k*0.5, br = (1 - k/11)*clamp(1.3 - a, 0, 1)*255; const i = Math.floor(hx), j = Math.floor(hy); if (i >= 0 && j > jH && i < cols && j < rows) cset(i, j, k < 2 ? GI['*'] : k < 6 ? GI['-'] : GI['.'], br, br, br*0.9); }
+  }
+}
+const FL = Array.from({length:150*Q | 0}, () => ({x:(rnd()*2 - 1)*4.2, y:-1 + rnd()*4.2, z:(rnd()*2 - 1)*3.2, v:0.35 + rnd()*0.45, ph:rnd()*TAU}));
+function drawSnow(dt){
+  if (T < 1.8) return;
+  const c0 = cg, s0 = sg; cg = 1; sg = 0;
+  for (const f of FL) {
+    if (!paused) { f.y -= f.v*dt; f.x += Math.sin(T*0.8 + f.ph)*0.15*dt; if (f.y < -1.02) { f.y = 3.2; f.x = (rnd()*2 - 1)*4.2; } }
+    proj(f.x, f.y, f.z);
+    const near = Sz > 0.8, far = Sz < -0.6, k = (far ? 150 : 230)*clamp((T - 1.8)/1.5, 0, 1);
+    splat(Si, Sj, near ? GI['*'] : far ? GI['.'] : GI['+'], k*0.9, k*0.95, k, Sz);
+  }
+  cg = c0; sg = s0;
+}
+const MSG = [...'GËZUAR FESTAT DHE VITIN E RI 2027'], TC = [[255,90,90], [100,225,130], [255,210,100]];
+function drawText(){
+  const u = (T - 9.6)*10; if (u <= 0) return;
+  const w = MSG.length*2, i0 = Math.floor((cols - w)/2); let li = 0;
+  MSG.forEach((c, k) => {
+    if (c === ' ') return;
+    const a = clamp(u - k, 0, 1), col = TC[li++%3], sh = 0.8 + 0.2*Math.sin(T*2 + k*0.6);
+    if (a > 0) cset(i0 + k*2, 2, GI[c] === undefined ? GI['E'] : GI[c], col[0]*a*sh, col[1]*a*sh, col[2]*a*sh);
+  });
+}
+
+/* ───────── render ───────── */
+let lastT = 0;
+function render(dt){
+  cells.fill(0); zb.fill(-1e9);
+  const g = T*0.22; cg = Math.cos(g); sg = Math.sin(g);
+  drawBackground(); drawParticles(); drawLights(); drawBaubles(); drawSnow(dt); drawStar(); drawText();
+  gl.useProgram(prog);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, cellTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, cells);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.uniform1i(U.uCells, 0); gl.uniform1i(U.uAtlas, 1);
+  gl.uniform2f(U.uGrid, cols, rows); gl.uniform2f(U.uCell, cw, ch); gl.uniform2f(U.uOffset, offx, offy);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+/* ───────── controls ───────── */
+let uiTimer, hintTimer;
+function showUI(){ $('ui').classList.remove('idle'); clearTimeout(uiTimer); uiTimer = setTimeout(() => $('ui').classList.add('idle'), 3200); }
+function showHint(){
+  const h = $('hint'); h.textContent = touch ? 'prek për të ndezur dritat' : 'kliko për të ndezur dritat';
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => { h.classList.add('on'); hintTimer = setTimeout(() => h.classList.remove('on'), 4500); }, 9000);
+}
+canvas.addEventListener('pointerdown', () => { if (T > 6) flash = T; if (paused) togglePause(); showUI(); });
+window.addEventListener('pointermove', showUI);
+function togglePause(){ paused = !paused; $('bPause').textContent = paused ? 'vazhdo' : 'pauzë'; }
+function resize(f){ density = clamp(density*f, 0.72, 2.05); try { localStorage.setItem('pema3d-density', density); } catch (e) {} needsLayout = true; showUI(); }
+$('bSmall').onclick = () => resize(1/1.2);
+$('bBig').onclick = () => resize(1.2);
+$('bPause').onclick = () => { togglePause(); showUI(); };
+$('bReplay').onclick = () => { T = 0; flash = -99; shoot.t0 = -1; shoot.next = 3.5; if (paused) togglePause(); showUI(); };
+const root = document.documentElement;
+if (!root.requestFullscreen) $('bFull').hidden = true;
+$('bFull').onclick = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else { try { root.requestFullscreen(); } catch (e) {} } };
+const queue = () => { needsLayout = true; };
+window.addEventListener('resize', queue);
+window.addEventListener('orientationchange', () => setTimeout(queue, 250));
+document.addEventListener('fullscreenchange', queue);
+canvas.addEventListener('webglcontextlost', e => e.preventDefault());
+canvas.addEventListener('webglcontextrestored', () => { initGL(); needsLayout = true; });
+
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.1, Math.max(0, (now - last)/1000)); last = now;
+  if (needsLayout) { needsLayout = false; layout(); }
+  if (!gl.isContextLost()) { if (!paused) T += dt; render(dt); }
+  requestAnimationFrame(frame);
+}
+function boot(){ initGL(); layout(); showHint(); requestAnimationFrame(frame); }
+const fonts = document.fonts ? Promise.all([document.fonts.load('700 20px "JBM"'), document.fonts.load('400 12px "JBM"')]) : Promise.resolve();
+Promise.race([fonts, new Promise(r => setTimeout(r, 1500))]).catch(() => {}).then(boot);
+})();
+</script>
+</body>
+</html>
